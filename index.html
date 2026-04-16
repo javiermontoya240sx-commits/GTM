@@ -1,0 +1,792 @@
+import { useState, createContext, useContext } from "react";
+
+const ThemeCtx = createContext();
+const AuthCtx  = createContext();
+const useTheme = () => useContext(ThemeCtx);
+const useAuth  = () => useContext(AuthCtx);
+
+const PLANS = {
+  free:     { label:"Free",     price:0,   credits:5,   tools:["outreach"],                              color:"#6b6b82" },
+  pro:      { label:"Pro",      price:49,  credits:200, tools:["outreach","adcopy","leads"],             color:"#7c6dfa" },
+  business: { label:"Business", price:149, credits:999, tools:["outreach","adcopy","leads","proposal"],  color:"#fa6d8f" },
+};
+
+const TOOLS = [
+  { id:"outreach", label:"Outreach Generator", desc:"3-email follow-up sequences from a name + company", plan:"free",     icon:"✉" },
+  { id:"adcopy",   label:"Ad Copy Engine",     desc:"Facebook, Google & LinkedIn ads from one brief",    plan:"pro",      icon:"◈" },
+  { id:"leads",    label:"Lead Qualifier",     desc:"Score & rank leads against your ICP",               plan:"pro",      icon:"◎" },
+  { id:"proposal", label:"Proposal Builder",  desc:"Full SOW & proposals in seconds",                   plan:"business", icon:"◻" },
+];
+
+async function callClaude(prompt) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:1000, messages:[{ role:"user", content:prompt }] })
+  });
+  const data = await res.json();
+  return data.content?.[0]?.text || "";
+}
+
+function makeCss(dark) {
+  return `
+    @import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Mono:wght@300;400;500&display=swap');
+    *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+    :root {
+      --bg:      ${dark ? "#09090f" : "#f3f2ef"};
+      --surface: ${dark ? "#13131a" : "#ffffff"};
+      --s2:      ${dark ? "#1b1b26" : "#ebebeb"};
+      --border:  ${dark ? "rgba(255,255,255,.08)" : "rgba(0,0,0,.09)"};
+      --border2: ${dark ? "rgba(255,255,255,.18)" : "rgba(0,0,0,.18)"};
+      --text:    ${dark ? "#ededf5" : "#0d0d18"};
+      --muted:   ${dark ? "#64647a" : "#888"};
+      --accent:  #7c6dfa;
+      --pink:    #fa6d8f;
+      --green:   #6dfaaa;
+      --mono:    'DM Mono', monospace;
+      --sans:    'Syne', sans-serif;
+    }
+    body { background:var(--bg); color:var(--text); font-family:var(--sans); min-height:100vh; transition:background .25s,color .25s; }
+    input, textarea { font-family:var(--sans); font-size:14px; width:100%; background:var(--s2); border:1px solid var(--border); border-radius:8px; padding:11px 14px; color:var(--text); outline:none; transition:border-color .2s; box-sizing:border-box; }
+    input:focus, textarea:focus { border-color:var(--accent); }
+    input::placeholder, textarea::placeholder { color:var(--muted); }
+    textarea { resize:vertical; min-height:80px; }
+    @keyframes fadeUp { from{opacity:0;transform:translateY(16px)} to{opacity:1;transform:translateY(0)} }
+    @keyframes spin   { to{transform:rotate(360deg)} }
+    @keyframes blink  { 0%,100%{opacity:1} 50%{opacity:.3} }
+    @keyframes bob    { 0%,80%,100%{transform:scale(.65);opacity:.4} 40%{transform:scale(1);opacity:1} }
+    .fu { animation:fadeUp .35s ease both; }
+  `;
+}
+
+/* ─── Primitives ─────────────────────────────────────────── */
+function Btn({ children, onClick, disabled, variant="primary", size="md", full }) {
+  const pad = size==="sm" ? "7px 14px" : size==="lg" ? "15px 26px" : "11px 20px";
+  const fs  = size==="sm" ? 12 : size==="lg" ? 16 : 14;
+  const styles = {
+    primary:   { background:"linear-gradient(135deg,#7c6dfa,#a06dfa)", color:"#fff", border:"none" },
+    secondary: { background:"var(--s2)", color:"var(--text)", border:"1px solid var(--border2)" },
+    ghost:     { background:"transparent", color:"var(--muted)", border:"1px solid var(--border)" },
+    pink:      { background:"linear-gradient(135deg,#fa6d8f,#fa9d6d)", color:"#fff", border:"none" },
+  };
+  const s = styles[variant] || styles.primary;
+  return (
+    <button disabled={disabled} onClick={onClick}
+      style={{ display:"inline-flex", alignItems:"center", justifyContent:"center", gap:8,
+        padding:pad, fontSize:fs, fontWeight:700, fontFamily:"var(--sans)", letterSpacing:".01em",
+        borderRadius:10, cursor:disabled ? "not-allowed" : "pointer",
+        opacity:disabled ? .45 : 1, transition:"opacity .2s",
+        width:full ? "100%" : undefined, ...s }}
+      onMouseEnter={e => { if (!disabled) e.currentTarget.style.opacity = ".82"; }}
+      onMouseLeave={e => { if (!disabled) e.currentTarget.style.opacity = "1"; }}>
+      {children}
+    </button>
+  );
+}
+
+const Card = ({ children, style }) => (
+  <div style={{ background:"var(--surface)", border:"1px solid var(--border)", borderRadius:12, ...style }}>
+    {children}
+  </div>
+);
+
+const Lbl = ({ children }) => (
+  <div style={{ fontFamily:"var(--mono)", fontSize:10, letterSpacing:".1em", textTransform:"uppercase", color:"var(--muted)", marginBottom:6 }}>
+    {children}
+  </div>
+);
+
+const Fld = ({ label, children, mb=14 }) => (
+  <div style={{ marginBottom:mb }}>
+    <Lbl>{label}</Lbl>
+    {children}
+  </div>
+);
+
+const Mono = ({ children, style }) => (
+  <span style={{ fontFamily:"var(--mono)", ...style }}>{children}</span>
+);
+
+const Dots = ({ text }) => (
+  <div style={{ textAlign:"center", padding:"56px 24px" }}>
+    <div style={{ display:"flex", justifyContent:"center", gap:8, marginBottom:16 }}>
+      {[0,1,2].map(i => (
+        <div key={i} style={{ width:8, height:8, borderRadius:"50%",
+          background:["#7c6dfa","#a06dfa","#fa6d8f"][i],
+          animation:`bob 1.2s ease-in-out ${i*.2}s infinite` }} />
+      ))}
+    </div>
+    <Mono style={{ fontSize:13, color:"var(--muted)", fontWeight:300 }}>{text}</Mono>
+  </div>
+);
+
+const Err = ({ msg }) => !msg ? null : (
+  <div style={{ background:"#fa6d8f12", border:"1px solid #fa6d8f30", borderRadius:8,
+    padding:"10px 14px", fontFamily:"var(--mono)", fontSize:13, color:"#fa6d8f", marginBottom:16 }}>
+    {msg}
+  </div>
+);
+
+function CopyBtn({ text, label="Copy" }) {
+  const [ok, setOk] = useState(false);
+  return (
+    <button onClick={() => { navigator.clipboard.writeText(text); setOk(true); setTimeout(()=>setOk(false),2000); }}
+      style={{ fontFamily:"var(--mono)", fontSize:11, letterSpacing:".06em", textTransform:"uppercase",
+        color:ok ? "#6dfaaa" : "var(--muted)", background:"none", border:"1px solid var(--border)",
+        borderRadius:6, padding:"5px 11px", cursor:"pointer" }}>
+      {ok ? "Copied!" : label}
+    </button>
+  );
+}
+
+const Paywall = ({ requiredPlan, onUpgrade }) => (
+  <div style={{ display:"flex", flexDirection:"column", alignItems:"center", padding:"72px 24px", textAlign:"center" }}>
+    <div style={{ width:60, height:60, borderRadius:"50%", background:"var(--s2)", border:"1px solid var(--border2)",
+      display:"flex", alignItems:"center", justifyContent:"center", fontSize:26, marginBottom:22 }}>◈</div>
+    <h2 style={{ fontSize:24, fontWeight:800, letterSpacing:"-.02em", marginBottom:10 }}>
+      {requiredPlan==="business" ? "Business" : "Pro"} plan required
+    </h2>
+    <p style={{ color:"var(--muted)", fontFamily:"var(--mono)", fontSize:13, fontWeight:300, maxWidth:340, lineHeight:1.75, marginBottom:28 }}>
+      Upgrade to unlock this tool and get more monthly credits.
+    </p>
+    <Btn size="lg" onClick={onUpgrade}>View pricing →</Btn>
+  </div>
+);
+
+/* ─── Outreach Tool ──────────────────────────────────────── */
+function OutreachTool() {
+  const { credits, useCredit } = useAuth();
+  const [f, setF] = useState({ name:"", company:"", context:"", senderName:"", senderRole:"", senderCompany:"" });
+  const [loading, setLoading] = useState(false);
+  const [emails, setEmails]   = useState(null);
+  const [err, setErr]         = useState("");
+  const u = (k, v) => setF(p => ({ ...p, [k]:v }));
+  const TIMING = ["Day 1 — Initial outreach", "Day 3 — Follow-up", "Day 7 — Final touch"];
+
+  const run = async () => {
+    if (!f.name || !f.company) return;
+    if (credits <= 0) { setErr("No credits left. Upgrade your plan."); return; }
+    setLoading(true); setErr(""); setEmails(null);
+    try {
+      const text = await callClaude(
+        "Expert B2B sales copywriter. Write a 3-email cold outreach sequence.\n" +
+        "Prospect: " + f.name + " at " + f.company + "\n" +
+        (f.context ? "Context: " + f.context + "\n" : "") +
+        "Sender: " + (f.senderName||"Alex") + (f.senderRole?" — "+f.senderRole:"") + (f.senderCompany?" at "+f.senderCompany:"") + "\n\n" +
+        "Write 3 emails separated by \"---\". Each email:\nSubject: [subject line]\nBody: [email body]\n\n" +
+        "Email 1 (Day 1): Personalized cold intro, under 120 words, one CTA.\n" +
+        "Email 2 (Day 3): Value-add follow-up, under 80 words.\n" +
+        "Email 3 (Day 7): Honest final touch, under 60 words.\nHuman, specific, no buzzwords."
+      );
+      const blocks = text.split(/---+/).filter(b => b.trim());
+      const parsed = blocks.slice(0,3).map(b => ({
+        subject: (b.match(/Subject[:\s]+(.+)/i)||[])[1]?.trim() || "",
+        body: b.replace(/^.*Subject[:\s]+.+\n?/im,"").replace(/^Body:\s*/i,"").trim()
+      }));
+      useCredit(); setEmails(parsed);
+    } catch { setErr("Something went wrong. Please try again."); }
+    finally { setLoading(false); }
+  };
+
+  if (loading) return <Dots text={"Writing sequence for " + f.name + " at " + f.company + "…"} />;
+
+  if (emails) return (
+    <div className="fu">
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:18 }}>
+        <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em" }}>
+          Sequence — {f.name} · {f.company}
+        </Mono>
+        <Btn variant="ghost" size="sm" onClick={() => setEmails(null)}>← New</Btn>
+      </div>
+      {emails.map((em, i) => (
+        <Card key={i} style={{ marginBottom:14, overflow:"hidden" }}>
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"13px 18px", borderBottom:"1px solid var(--border)", background:"var(--s2)" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+              <div style={{ width:26, height:26, borderRadius:"50%", background:"linear-gradient(135deg,#7c6dfa,#a06dfa)", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontSize:12, fontWeight:700 }}>{i+1}</div>
+              <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".08em" }}>{TIMING[i]}</Mono>
+            </div>
+            <CopyBtn text={"Subject: " + em.subject + "\n\n" + em.body} />
+          </div>
+          <div style={{ padding:18 }}>
+            {em.subject && <><Lbl>Subject</Lbl><div style={{ fontSize:15, fontWeight:700, marginBottom:14, letterSpacing:"-.01em" }}>{em.subject}</div></>}
+            <Mono style={{ fontSize:13, fontWeight:300, color:"var(--muted)", lineHeight:1.85, display:"block", whiteSpace:"pre-wrap" }}>{em.body}</Mono>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="fu">
+      <Err msg={err} />
+      <Card style={{ padding:28 }}>
+        <Lbl>Prospect info</Lbl>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14, marginTop:10, marginBottom:14 }}>
+          <Fld label="Prospect name" mb={0}><input placeholder="Sarah Chen" value={f.name} onChange={e=>u("name",e.target.value)} /></Fld>
+          <Fld label="Company" mb={0}><input placeholder="Acme Corp" value={f.company} onChange={e=>u("company",e.target.value)} /></Fld>
+        </div>
+        <Fld label="Context (optional)">
+          <textarea placeholder="Role, pain points, what you're selling…" value={f.context} onChange={e=>u("context",e.target.value)} />
+        </Fld>
+        <div style={{ paddingTop:18, marginTop:4, borderTop:"1px solid var(--border)" }}>
+          <Lbl>Your info</Lbl>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14, marginTop:10, marginBottom:14 }}>
+            <Fld label="Your name" mb={0}><input placeholder="Alex Rivera" value={f.senderName} onChange={e=>u("senderName",e.target.value)} /></Fld>
+            <Fld label="Your role" mb={0}><input placeholder="Head of Sales" value={f.senderRole} onChange={e=>u("senderRole",e.target.value)} /></Fld>
+          </div>
+          <Fld label="Your company">
+            <input placeholder="PulseGTM" value={f.senderCompany} onChange={e=>u("senderCompany",e.target.value)} />
+          </Fld>
+        </div>
+        <Btn full size="lg" onClick={run} disabled={!f.name||!f.company}>Generate 3-email sequence</Btn>
+      </Card>
+    </div>
+  );
+}
+
+/* ─── Ad Copy Tool ───────────────────────────────────────── */
+function AdCopyTool() {
+  const { credits, useCredit } = useAuth();
+  const [f, setF]   = useState({ product:"", audience:"", benefit:"", tone:"Bold" });
+  const [loading, setLoading] = useState(false);
+  const [result, setResult]   = useState(null);
+  const [tab, setTab]         = useState(0);
+  const [err, setErr]         = useState("");
+  const TONES = ["Professional","Witty","Urgent","Friendly","Bold","Empathetic"];
+  const TABS  = ["Facebook / Instagram","Google Search","LinkedIn"];
+  const u = (k, v) => setF(p => ({ ...p, [k]:v }));
+
+  const g = (block, key) => (block.match(new RegExp(key + "[:\\s]+(.+)","i"))||[])[1]?.trim() || "";
+
+  const run = async () => {
+    if (!f.product || !f.audience) return;
+    if (credits <= 0) { setErr("No credits left. Upgrade your plan."); return; }
+    setLoading(true); setErr(""); setResult(null);
+    try {
+      const text = await callClaude(
+        "Expert performance marketing copywriter. Generate ad copy for 3 platforms.\n" +
+        "Product: " + f.product + "\nAudience: " + f.audience + "\nBenefit: " + (f.benefit||"infer") + "\nTone: " + f.tone + "\n\n" +
+        "Use EXACT headers:\n\nFACEBOOK / INSTAGRAM\nHook: [scroll-stopping, 10-15 words]\nBody: [2-3 sentences]\nCTA: [2-4 words]\n\n" +
+        "GOOGLE SEARCH\nHeadline 1: [max 30 chars]\nHeadline 2: [max 30 chars]\nHeadline 3: [max 30 chars]\nDescription 1: [max 90 chars]\nDescription 2: [max 90 chars]\n\n" +
+        "LINKEDIN\nPost: [3-4 sentences, professional, bold opener]\nCTA: [link text]"
+      );
+      const fb = text.match(/FACEBOOK[\s\S]*?(?=GOOGLE|$)/i)?.[0] || "";
+      const gg = text.match(/GOOGLE[\s\S]*?(?=LINKEDIN|$)/i)?.[0] || "";
+      const li = text.match(/LINKEDIN[\s\S]*/i)?.[0] || "";
+      useCredit();
+      setResult({
+        facebook: { hook:g(fb,"Hook"), body:g(fb,"Body"), cta:g(fb,"CTA")||"Learn More" },
+        google: {
+          headlines: [1,2,3].map(n => (gg.match(new RegExp("Headline\\s*"+n+"[:\\s]+(.+)","i"))||[])[1]?.trim()||"").filter(Boolean),
+          descs: [1,2].map(n => (gg.match(new RegExp("Description\\s*"+n+"[:\\s]+(.+)","i"))||[])[1]?.trim()||"").filter(Boolean),
+        },
+        linkedin: { post:g(li,"Post")||li.replace(/^LINKEDIN.*\n/i,"").replace(/CTA:.*/is,"").trim(), cta:g(li,"CTA")||"Learn more →" }
+      });
+    } catch { setErr("Something went wrong. Please try again."); }
+    finally { setLoading(false); }
+  };
+
+  if (loading) return <Dots text="Writing ads for all 3 platforms…" />;
+
+  if (result) {
+    const keys = ["facebook","google","linkedin"];
+    const k = keys[tab];
+    const platformText = () => {
+      if (k==="facebook") return "Hook: "+result.facebook.hook+"\n\n"+result.facebook.body+"\n\nCTA: "+result.facebook.cta;
+      if (k==="google")   return result.google.headlines.map((h,i)=>"Headline "+(i+1)+": "+h).join("\n")+"\n\n"+result.google.descs.join("\n");
+      return result.linkedin.post+"\n\n"+result.linkedin.cta;
+    };
+    return (
+      <div className="fu">
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
+          <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em" }}>Ads — {f.product.slice(0,40)}</Mono>
+          <Btn variant="ghost" size="sm" onClick={()=>setResult(null)}>← New brief</Btn>
+        </div>
+        <div style={{ display:"flex", gap:4, background:"var(--s2)", border:"1px solid var(--border)", borderRadius:10, padding:4, marginBottom:16 }}>
+          {TABS.map((t,i) => (
+            <button key={t} onClick={()=>setTab(i)} style={{ flex:1, padding:"8px 4px", borderRadius:7, fontFamily:"var(--mono)", fontSize:11, letterSpacing:".07em", textTransform:"uppercase", border:tab===i?"1px solid var(--border2)":"none", background:tab===i?"var(--surface)":"transparent", color:tab===i?"var(--text)":"var(--muted)", cursor:"pointer" }}>{t}</button>
+          ))}
+        </div>
+        <Card style={{ overflow:"hidden" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"13px 18px", borderBottom:"1px solid var(--border)", background:"var(--s2)" }}>
+            <div style={{ fontWeight:700, fontSize:15 }}>{TABS[tab]}</div>
+            <CopyBtn text={platformText()} />
+          </div>
+          {tab===0 && (<>
+            <div style={{ padding:"16px 18px", borderBottom:"1px solid var(--border)" }}>
+              <Lbl>Hook</Lbl>
+              <div style={{ fontSize:20, fontWeight:800, letterSpacing:"-.02em", lineHeight:1.2 }}>{result.facebook.hook}</div>
+            </div>
+            <div style={{ padding:"16px 18px", borderBottom:"1px solid var(--border)" }}>
+              <Lbl>Body copy</Lbl>
+              <Mono style={{ fontSize:13, fontWeight:300, color:"var(--muted)", lineHeight:1.75, display:"block" }}>{result.facebook.body}</Mono>
+            </div>
+            <div style={{ padding:"16px 18px" }}>
+              <Lbl>CTA button</Lbl>
+              <span style={{ display:"inline-block", background:"linear-gradient(135deg,#fa6d8f,#fa9d6d)", color:"#fff", fontFamily:"var(--mono)", fontSize:12, padding:"6px 16px", borderRadius:20 }}>{result.facebook.cta}</span>
+            </div>
+          </>)}
+          {tab===1 && (<>
+            <div style={{ padding:"16px 18px", borderBottom:"1px solid var(--border)" }}>
+              <Lbl>Headlines (30 char max)</Lbl>
+              {result.google.headlines.map((h,i) => (
+                <div key={i} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", background:"var(--s2)", border:"1px solid var(--border)", borderRadius:6, padding:"9px 12px", marginBottom:6 }}>
+                  <span style={{ fontSize:14, fontWeight:600, color:"#4fa3e8" }}>{h}</span>
+                  <Mono style={{ fontSize:10, color:h.length>30?"#fa6d8f":"var(--muted)" }}>{h.length}/30</Mono>
+                </div>
+              ))}
+            </div>
+            <div style={{ padding:"16px 18px" }}>
+              <Lbl>Descriptions (90 char max)</Lbl>
+              {result.google.descs.map((d,i) => (
+                <div key={i} style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:12, background:"var(--s2)", border:"1px solid var(--border)", borderRadius:6, padding:"9px 12px", marginBottom:6 }}>
+                  <Mono style={{ fontSize:13, fontWeight:300, color:"var(--muted)", lineHeight:1.6 }}>{d}</Mono>
+                  <Mono style={{ fontSize:10, color:d.length>90?"#fa6d8f":"var(--muted)", flexShrink:0 }}>{d.length}/90</Mono>
+                </div>
+              ))}
+            </div>
+          </>)}
+          {tab===2 && (<>
+            <div style={{ padding:"16px 18px", borderBottom:"1px solid var(--border)" }}>
+              <Lbl>Sponsored post</Lbl>
+              <Mono style={{ fontSize:13, fontWeight:300, color:"var(--muted)", lineHeight:1.75, display:"block" }}>{result.linkedin.post}</Mono>
+            </div>
+            <div style={{ padding:"16px 18px" }}>
+              <Lbl>CTA</Lbl>
+              <span style={{ display:"inline-block", background:"linear-gradient(135deg,#0a66c2,#0077b5)", color:"#fff", fontFamily:"var(--mono)", fontSize:12, padding:"6px 16px", borderRadius:20 }}>{result.linkedin.cta}</span>
+            </div>
+          </>)}
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fu">
+      <Err msg={err} />
+      <Card style={{ padding:28 }}>
+        <Fld label="What are you promoting?"><input placeholder="AI-powered GTM software for sales teams" value={f.product} onChange={e=>u("product",e.target.value)} /></Fld>
+        <Fld label="Target audience"><input placeholder="Sales managers at B2B SaaS companies" value={f.audience} onChange={e=>u("audience",e.target.value)} /></Fld>
+        <Fld label="Key benefit or offer"><input placeholder="Save 10hrs/week — free 14-day trial" value={f.benefit} onChange={e=>u("benefit",e.target.value)} /></Fld>
+        <Fld label="Tone">
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:8, marginTop:2 }}>
+            {TONES.map(t => (
+              <button key={t} onClick={()=>u("tone",t)} style={{ padding:"9px 4px", background:"var(--s2)", border:f.tone===t?"1px solid #7c6dfa":"1px solid var(--border)", borderRadius:8, fontFamily:"var(--mono)", fontSize:11, letterSpacing:".06em", textTransform:"uppercase", color:f.tone===t?"#7c6dfa":"var(--muted)", cursor:"pointer" }}>{t}</button>
+            ))}
+          </div>
+        </Fld>
+        <Btn full size="lg" onClick={run} disabled={!f.product||!f.audience}>Generate ads for all 3 platforms</Btn>
+      </Card>
+    </div>
+  );
+}
+
+/* ─── Lead Qualifier ─────────────────────────────────────── */
+function LeadTool() {
+  const { credits, useCredit } = useAuth();
+  const [icp, setIcp]         = useState("");
+  const [leads, setLeads]     = useState([{name:"",company:"",title:"",notes:""}]);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult]   = useState(null);
+  const [err, setErr]         = useState("");
+  const ul = (i, k, v) => setLeads(l => l.map((x,j) => j===i ? {...x,[k]:v} : x));
+
+  const run = async () => {
+    if (!icp || !leads[0].name) return;
+    if (credits <= 0) { setErr("No credits left."); return; }
+    setLoading(true); setErr(""); setResult(null);
+    try {
+      const text = await callClaude(
+        "Expert sales qualification analyst. Score leads against ICP.\n\nICP: " + icp + "\n\nLeads:\n" +
+        leads.map((l,i) => (i+1)+". "+l.name+" — "+l.title+" at "+l.company+(l.notes?" ("+l.notes+")":"")).join("\n") +
+        "\n\nFor each lead use EXACT format:\nLEAD [number]\nScore: [0-100]\nTier: [Hot / Warm / Cold]\nReason: [2 sentences]\nNext action: [one specific action]\n---\n\nBe honest. Score on ICP fit only."
+      );
+      const blocks = text.split(/---+/).filter(b => b.trim() && /LEAD/i.test(b));
+      const scored = blocks.map((b, i) => ({
+        ...(leads[i]||leads[0]),
+        score:  parseInt((b.match(/Score:\s*(\d+)/i)||[])[1]) || 50,
+        tier:   (b.match(/Tier:\s*(\w+)/i)||[])[1] || "Warm",
+        reason: (b.match(/Reason:\s*(.+)/i)||[])[1]?.trim() || "",
+        action: (b.match(/Next action:\s*(.+)/i)||[])[1]?.trim() || "",
+      })).sort((a,b) => b.score-a.score);
+      useCredit(); setResult(scored);
+    } catch { setErr("Something went wrong. Please try again."); }
+    finally { setLoading(false); }
+  };
+
+  const tc = t => t==="Hot" ? "#fa6d8f" : t==="Warm" ? "#faaa6d" : "#6b6b82";
+
+  if (loading) return <Dots text="Qualifying your leads…" />;
+
+  if (result) return (
+    <div className="fu">
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:18 }}>
+        <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em" }}>{result.length} lead{result.length>1?"s":""} scored</Mono>
+        <Btn variant="ghost" size="sm" onClick={()=>setResult(null)}>← New batch</Btn>
+      </div>
+      {result.map((lead, i) => (
+        <Card key={i} style={{ marginBottom:14, overflow:"hidden" }}>
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"13px 18px", borderBottom:"1px solid var(--border)", background:"var(--s2)" }}>
+            <div>
+              <div style={{ fontWeight:700, fontSize:15 }}>{lead.name}</div>
+              <Mono style={{ fontSize:12, color:"var(--muted)", display:"block" }}>{lead.title} · {lead.company}</Mono>
+            </div>
+            <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+              <span style={{ fontFamily:"var(--mono)", fontSize:11, color:tc(lead.tier), background:tc(lead.tier)+"20", border:"1px solid "+tc(lead.tier)+"40", padding:"3px 10px", borderRadius:12 }}>{lead.tier}</span>
+              <div style={{ width:44, height:44, borderRadius:"50%", background:"conic-gradient("+tc(lead.tier)+" "+(lead.score*3.6)+"deg,var(--s2) 0)", display:"flex", alignItems:"center", justifyContent:"center" }}>
+                <div style={{ width:34, height:34, borderRadius:"50%", background:"var(--surface)", display:"flex", alignItems:"center", justifyContent:"center", fontFamily:"var(--mono)", fontSize:12, fontWeight:500 }}>{lead.score}</div>
+              </div>
+            </div>
+          </div>
+          <div style={{ padding:"14px 18px" }}>
+            <Mono style={{ fontSize:12, color:"var(--muted)", lineHeight:1.7, display:"block", marginBottom:10 }}>{lead.reason}</Mono>
+            <div style={{ display:"flex", gap:8 }}>
+              <Mono style={{ fontSize:10, textTransform:"uppercase", letterSpacing:".1em", color:"#7c6dfa", flexShrink:0, marginTop:2 }}>Next →</Mono>
+              <Mono style={{ fontSize:12, color:"var(--text)", lineHeight:1.6 }}>{lead.action}</Mono>
+            </div>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="fu">
+      <Err msg={err} />
+      <Card style={{ padding:28, marginBottom:14 }}>
+        <Fld label="Your ICP (Ideal Customer Profile)">
+          <textarea placeholder="e.g. B2B SaaS, 50-500 employees, VP Sales or CMO, uses Salesforce, budget $10k+/yr" value={icp} onChange={e=>setIcp(e.target.value)} />
+        </Fld>
+      </Card>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
+        <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em" }}>Leads to qualify</Mono>
+        {leads.length < 5 && <Btn variant="ghost" size="sm" onClick={()=>setLeads(l=>[...l,{name:"",company:"",title:"",notes:""}])}>+ Add lead</Btn>}
+      </div>
+      {leads.map((lead, i) => (
+        <Card key={i} style={{ padding:18, marginBottom:10 }}>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 }}>
+            <Fld label="Name" mb={0}><input placeholder="Sarah Chen" value={lead.name} onChange={e=>ul(i,"name",e.target.value)} /></Fld>
+            <Fld label="Company" mb={0}><input placeholder="Acme Corp" value={lead.company} onChange={e=>ul(i,"company",e.target.value)} /></Fld>
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12 }}>
+            <Fld label="Title" mb={0}><input placeholder="VP of Sales" value={lead.title} onChange={e=>ul(i,"title",e.target.value)} /></Fld>
+            <Fld label="Notes" mb={0}><input placeholder="200 employees, uses HubSpot" value={lead.notes} onChange={e=>ul(i,"notes",e.target.value)} /></Fld>
+          </div>
+        </Card>
+      ))}
+      <Btn full size="lg" onClick={run} disabled={!icp||!leads[0].name}>Qualify {leads.length} lead{leads.length>1?"s":""}</Btn>
+    </div>
+  );
+}
+
+/* ─── Proposal Tool ──────────────────────────────────────── */
+function ProposalTool() {
+  const { credits, useCredit } = useAuth();
+  const [f, setF]             = useState({ client:"", problem:"", deliverables:"", timeline:"", budget:"", yourName:"", yourCompany:"" });
+  const [loading, setLoading] = useState(false);
+  const [result, setResult]   = useState(null);
+  const [err, setErr]         = useState("");
+  const u = (k, v) => setF(p => ({ ...p, [k]:v }));
+
+  const run = async () => {
+    if (!f.client || !f.problem) return;
+    if (credits <= 0) { setErr("No credits left."); return; }
+    setLoading(true); setErr(""); setResult(null);
+    try {
+      const text = await callClaude(
+        "Expert business consultant. Write a professional client proposal/SOW.\n\n" +
+        "Client: " + f.client + "\nProblem: " + f.problem + "\nDeliverables: " + (f.deliverables||"define based on problem") +
+        "\nTimeline: " + (f.timeline||"propose appropriate") + "\nBudget: " + (f.budget||"not specified") +
+        "\nPrepared by: " + (f.yourName||"Your Name") + (f.yourCompany?" at "+f.yourCompany:"") +
+        "\n\nWrite a complete proposal with:\n1. Executive Summary\n2. The Challenge\n3. Our Approach\n4. Deliverables\n5. Timeline\n6. Investment\n7. Next Steps\n\nProfessional, confident, client-focused. No fluff."
+      );
+      useCredit(); setResult(text);
+    } catch { setErr("Something went wrong. Please try again."); }
+    finally { setLoading(false); }
+  };
+
+  if (loading) return <Dots text={"Building proposal for " + f.client + "…"} />;
+
+  if (result) return (
+    <div className="fu">
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:18 }}>
+        <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em" }}>Proposal — {f.client}</Mono>
+        <div style={{ display:"flex", gap:10 }}>
+          <CopyBtn text={result} label="Copy all" />
+          <Btn variant="ghost" size="sm" onClick={()=>setResult(null)}>← New proposal</Btn>
+        </div>
+      </div>
+      <Card style={{ padding:28 }}>
+        <Mono style={{ fontSize:13, fontWeight:300, color:"var(--muted)", lineHeight:1.9, whiteSpace:"pre-wrap", display:"block" }}>{result}</Mono>
+      </Card>
+    </div>
+  );
+
+  return (
+    <div className="fu">
+      <Err msg={err} />
+      <Card style={{ padding:28 }}>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14 }}>
+          <Fld label="Client name / company"><input placeholder="Acme Corp" value={f.client} onChange={e=>u("client",e.target.value)} /></Fld>
+          <Fld label="Budget range"><input placeholder="$5,000 – $10,000" value={f.budget} onChange={e=>u("budget",e.target.value)} /></Fld>
+        </div>
+        <Fld label="Problem to solve"><textarea placeholder="They need to increase pipeline by 40% in Q3…" value={f.problem} onChange={e=>u("problem",e.target.value)} /></Fld>
+        <Fld label="Deliverables"><textarea placeholder="Outreach sequences, ad copy, weekly reporting, 2 calls/mo" value={f.deliverables} onChange={e=>u("deliverables",e.target.value)} /></Fld>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14 }}>
+          <Fld label="Timeline"><input placeholder="8 weeks" value={f.timeline} onChange={e=>u("timeline",e.target.value)} /></Fld>
+          <Fld label="Your name"><input placeholder="Alex Rivera" value={f.yourName} onChange={e=>u("yourName",e.target.value)} /></Fld>
+        </div>
+        <Fld label="Your company"><input placeholder="PulseGTM" value={f.yourCompany} onChange={e=>u("yourCompany",e.target.value)} /></Fld>
+        <Btn full size="lg" onClick={run} disabled={!f.client||!f.problem}>Generate proposal</Btn>
+      </Card>
+    </div>
+  );
+}
+
+/* ─── Landing Page ───────────────────────────────────────── */
+function Landing({ go }) {
+  const pricing = [
+    { key:"free",     label:"Free",     price:0,   credits:5,   features:["5 AI outputs/mo","Outreach generator","Email support"] },
+    { key:"pro",      label:"Pro",      price:49,  credits:200, features:["200 outputs/mo","Outreach, Ads & Lead tools","Priority support"] },
+    { key:"business", label:"Business", price:149, credits:999, features:["Unlimited outputs","All 4 tools incl. Proposals","API access (soon)","Dedicated support"] },
+  ];
+  return (
+    <div style={{ maxWidth:960, margin:"0 auto", padding:"0 24px" }}>
+      <div style={{ textAlign:"center", padding:"80px 0 64px" }}>
+        <div style={{ display:"inline-flex", alignItems:"center", gap:6, fontFamily:"var(--mono)", fontSize:11, letterSpacing:".12em", textTransform:"uppercase", color:"#7c6dfa", border:"1px solid #7c6dfa30", background:"#7c6dfa0e", padding:"4px 14px", borderRadius:20, marginBottom:24 }}>
+          <span style={{ width:5, height:5, borderRadius:"50%", background:"#7c6dfa", display:"inline-block", animation:"blink 2s ease-in-out infinite" }} />
+          AI-Powered GTM Platform
+        </div>
+        <h1 style={{ fontSize:"clamp(38px,6vw,70px)", fontWeight:800, letterSpacing:"-.03em", lineHeight:1.0, marginBottom:20 }}>
+          Your entire GTM stack.<br />
+          <span style={{ background:"linear-gradient(135deg,#7c6dfa,#fa6d8f)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent", backgroundClip:"text" }}>Powered by AI.</span>
+        </h1>
+        <p style={{ fontSize:16, color:"var(--muted)", maxWidth:460, margin:"0 auto 36px", lineHeight:1.75, fontFamily:"var(--mono)", fontWeight:300 }}>
+          Outreach sequences, ad copy, lead scoring & proposals — all from one platform, in seconds.
+        </p>
+        <div style={{ display:"flex", gap:12, justifyContent:"center", flexWrap:"wrap" }}>
+          <Btn size="lg" onClick={()=>go("dashboard")}>Start for free →</Btn>
+          <Btn size="lg" variant="secondary" onClick={()=>go("pricing")}>See pricing</Btn>
+        </div>
+      </div>
+
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:14, marginBottom:80 }}>
+        {TOOLS.map(t => (
+          <Card key={t.id} style={{ padding:24 }}>
+            <div style={{ fontSize:22, marginBottom:14 }}>{t.icon}</div>
+            <div style={{ fontWeight:700, fontSize:15, marginBottom:6 }}>{t.label}</div>
+            <p style={{ fontFamily:"var(--mono)", fontSize:12, fontWeight:300, color:"var(--muted)", lineHeight:1.65, marginBottom:14 }}>{t.desc}</p>
+            <span style={{ fontFamily:"var(--mono)", fontSize:10, textTransform:"uppercase", letterSpacing:".1em",
+              color:t.plan==="free"?"#6dfaaa":t.plan==="pro"?"#7c6dfa":"#fa6d8f",
+              background:t.plan==="free"?"#6dfaaa14":t.plan==="pro"?"#7c6dfa14":"#fa6d8f14",
+              border:"1px solid "+(t.plan==="free"?"#6dfaaa":t.plan==="pro"?"#7c6dfa":"#fa6d8f")+"30",
+              padding:"3px 8px", borderRadius:10 }}>
+              {t.plan==="free"?"Free":t.plan==="pro"?"Pro plan":"Business plan"}
+            </span>
+          </Card>
+        ))}
+      </div>
+
+      <div style={{ paddingBottom:80 }}>
+        <h2 style={{ textAlign:"center", fontSize:34, fontWeight:800, letterSpacing:"-.02em", marginBottom:8 }}>Simple pricing</h2>
+        <p style={{ textAlign:"center", fontFamily:"var(--mono)", fontSize:13, color:"var(--muted)", marginBottom:40 }}>Start free. Upgrade when you need more.</p>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))", gap:16 }}>
+          {pricing.map(p => (
+            <Card key={p.key} style={{ padding:28, position:"relative", border:p.key==="pro"?"1px solid #7c6dfa":"1px solid var(--border)" }}>
+              {p.key==="pro" && (
+                <div style={{ position:"absolute", top:-11, left:"50%", transform:"translateX(-50%)", background:"linear-gradient(135deg,#7c6dfa,#a06dfa)", color:"#fff", fontFamily:"var(--mono)", fontSize:10, letterSpacing:".1em", textTransform:"uppercase", padding:"3px 12px", borderRadius:20, whiteSpace:"nowrap" }}>Most popular</div>
+              )}
+              <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em", display:"block", marginBottom:8 }}>{p.label}</Mono>
+              <div style={{ fontSize:36, fontWeight:800, letterSpacing:"-.02em", marginBottom:4 }}>
+                ${p.price}<span style={{ fontSize:14, fontWeight:400, color:"var(--muted)" }}>/mo</span>
+              </div>
+              <Mono style={{ fontSize:12, color:"var(--muted)", display:"block", marginBottom:20 }}>{p.credits>=999?"Unlimited":p.credits} outputs/mo</Mono>
+              {p.features.map(feat => (
+                <div key={feat} style={{ display:"flex", alignItems:"flex-start", gap:8, marginBottom:8 }}>
+                  <span style={{ color:"#6dfaaa", fontSize:13, flexShrink:0 }}>✓</span>
+                  <Mono style={{ fontSize:12, color:"var(--muted)", lineHeight:1.5 }}>{feat}</Mono>
+                </div>
+              ))}
+              <div style={{ marginTop:22 }}>
+                <Btn full variant={p.key==="pro"?"primary":"secondary"} onClick={()=>go("dashboard")}>
+                  {p.price===0?"Get started free":"Get "+p.label}
+                </Btn>
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Dashboard ──────────────────────────────────────────── */
+function Dashboard({ go }) {
+  const { plan, credits } = useAuth();
+  const pi = PLANS[plan];
+  return (
+    <div style={{ maxWidth:800, margin:"0 auto", padding:"0 24px" }} className="fu">
+      <div style={{ marginBottom:28 }}>
+        <h2 style={{ fontSize:28, fontWeight:800, letterSpacing:"-.02em", marginBottom:4 }}>Dashboard</h2>
+        <Mono style={{ fontSize:13, color:"var(--muted)" }}>{credits>=999?"Unlimited":credits} credits remaining this month.</Mono>
+      </div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12, marginBottom:28 }}>
+        {[
+          { label:"Plan",          value:pi.label,             color:pi.color },
+          { label:"Credits left",  value:credits>=999?"∞":credits, color:"#7c6dfa" },
+          { label:"Tools unlocked",value:pi.tools.length+"/4", color:"#6dfaaa" },
+        ].map(s => (
+          <Card key={s.label} style={{ padding:20 }}>
+            <Lbl>{s.label}</Lbl>
+            <div style={{ fontSize:28, fontWeight:800, color:s.color, marginTop:6 }}>{s.value}</div>
+          </Card>
+        ))}
+      </div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))", gap:12 }}>
+        {TOOLS.map(t => {
+          const locked = !pi.tools.includes(t.id);
+          return (
+            <Card key={t.id} style={{ padding:22, opacity:locked?.6:1, cursor:locked?"default":"pointer", transition:"border-color .18s" }}
+              onClick={() => !locked && go("tool_"+t.id)}
+              onMouseEnter={e => { if (!locked) e.currentTarget.style.borderColor="var(--border2)"; }}
+              onMouseLeave={e => { e.currentTarget.style.borderColor="var(--border)"; }}>
+              <div style={{ fontSize:20, marginBottom:12 }}>{t.icon}</div>
+              <div style={{ fontWeight:700, fontSize:14, marginBottom:4 }}>{t.label}</div>
+              <Mono style={{ fontSize:12, color:"var(--muted)", display:"block", marginBottom:12, lineHeight:1.5 }}>{t.desc}</Mono>
+              {locked
+                ? <span style={{ fontFamily:"var(--mono)", fontSize:10, textTransform:"uppercase", letterSpacing:".1em", color:"#fa6d8f", background:"#fa6d8f12", border:"1px solid #fa6d8f30", padding:"3px 8px", borderRadius:10 }}>Upgrade required</span>
+                : <Mono style={{ fontSize:10, textTransform:"uppercase", letterSpacing:".1em", color:"#7c6dfa" }}>Open →</Mono>
+              }
+            </Card>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ─── Pricing Page ───────────────────────────────────────── */
+function PricingPage({ go }) {
+  const { setPlan } = useAuth();
+  const plans = [
+    { key:"free",     label:"Free",     price:0,   credits:5,   features:["5 AI outputs/mo","Outreach generator","Email support"] },
+    { key:"pro",      label:"Pro",      price:49,  credits:200, features:["200 outputs/mo","Outreach, Ads & Lead tools","Priority support"] },
+    { key:"business", label:"Business", price:149, credits:999, features:["Unlimited outputs","All 4 tools incl. Proposals","API access (soon)","Dedicated support"] },
+  ];
+  return (
+    <div style={{ maxWidth:860, margin:"0 auto", padding:"0 24px" }} className="fu">
+      <div style={{ textAlign:"center", marginBottom:48 }}>
+        <h2 style={{ fontSize:34, fontWeight:800, letterSpacing:"-.02em", marginBottom:8 }}>Choose your plan</h2>
+        <Mono style={{ fontSize:13, color:"var(--muted)" }}>Upgrade or downgrade at any time.</Mono>
+      </div>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))", gap:16 }}>
+        {plans.map(p => (
+          <Card key={p.key} style={{ padding:28, position:"relative", border:p.key==="pro"?"1px solid #7c6dfa":"1px solid var(--border)" }}>
+            {p.key==="pro" && (
+              <div style={{ position:"absolute", top:-11, left:"50%", transform:"translateX(-50%)", background:"linear-gradient(135deg,#7c6dfa,#a06dfa)", color:"#fff", fontFamily:"var(--mono)", fontSize:10, letterSpacing:".1em", textTransform:"uppercase", padding:"3px 12px", borderRadius:20, whiteSpace:"nowrap" }}>Most popular</div>
+            )}
+            <Mono style={{ fontSize:11, color:"var(--muted)", textTransform:"uppercase", letterSpacing:".1em", display:"block", marginBottom:8 }}>{p.label}</Mono>
+            <div style={{ fontSize:36, fontWeight:800, letterSpacing:"-.02em", marginBottom:4 }}>
+              ${p.price}<span style={{ fontSize:14, fontWeight:400, color:"var(--muted)" }}>/mo</span>
+            </div>
+            <Mono style={{ fontSize:12, color:"var(--muted)", display:"block", marginBottom:20 }}>{p.credits>=999?"Unlimited":p.credits} outputs/mo</Mono>
+            {p.features.map(feat => (
+              <div key={feat} style={{ display:"flex", alignItems:"flex-start", gap:8, marginBottom:8 }}>
+                <span style={{ color:"#6dfaaa", fontSize:13, flexShrink:0 }}>✓</span>
+                <Mono style={{ fontSize:12, color:"var(--muted)", lineHeight:1.5 }}>{feat}</Mono>
+              </div>
+            ))}
+            <div style={{ marginTop:22 }}>
+              <Btn full variant={p.key==="pro"?"primary":"secondary"} onClick={() => { setPlan(p.key); go("dashboard"); }}>
+                {p.price===0?"Use free plan":"Select "+p.label}
+              </Btn>
+            </div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ─── Tool Page Wrapper ──────────────────────────────────── */
+function ToolPage({ toolId, go }) {
+  const { plan } = useAuth();
+  const tool   = TOOLS.find(t => t.id===toolId);
+  const locked = !PLANS[plan].tools.includes(toolId);
+  const map    = { outreach:<OutreachTool/>, adcopy:<AdCopyTool/>, leads:<LeadTool/>, proposal:<ProposalTool/> };
+  return (
+    <div style={{ maxWidth:760, margin:"0 auto", padding:"0 24px" }}>
+      <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:26 }}>
+        <button onClick={()=>go("dashboard")} style={{ background:"none", border:"none", fontFamily:"var(--mono)", fontSize:12, color:"var(--muted)", cursor:"pointer", padding:0 }}>← Dashboard</button>
+        <span style={{ color:"var(--border2)" }}>/</span>
+        <Mono style={{ fontSize:12, color:"var(--text)" }}>{tool?.label}</Mono>
+      </div>
+      <div style={{ marginBottom:26 }}>
+        <h2 style={{ fontSize:26, fontWeight:800, letterSpacing:"-.02em", marginBottom:4 }}>{tool?.icon} {tool?.label}</h2>
+        <Mono style={{ fontSize:13, color:"var(--muted)" }}>{tool?.desc}</Mono>
+      </div>
+      {locked ? <Paywall requiredPlan={tool?.plan} onUpgrade={()=>go("pricing")} /> : map[toolId]}
+    </div>
+  );
+}
+
+/* ─── Nav ────────────────────────────────────────────────── */
+function Nav({ page, go }) {
+  const { dark, toggle } = useTheme();
+  const { plan, credits } = useAuth();
+  const pi = PLANS[plan];
+  const isToolPage = page.startsWith("tool_");
+  const links = [["dashboard","Dashboard"],["pricing","Pricing"]];
+  return (
+    <nav style={{ borderBottom:"1px solid var(--border)", background:"var(--surface)", position:"sticky", top:0, zIndex:100 }}>
+      <div style={{ maxWidth:1100, margin:"0 auto", padding:"0 24px", height:56, display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+        <div style={{ display:"flex", alignItems:"center", gap:28 }}>
+          <button onClick={()=>go("landing")} style={{ background:"none", border:"none", fontFamily:"var(--sans)", fontWeight:800, fontSize:18, color:"var(--text)", cursor:"pointer", letterSpacing:"-.02em" }}>
+            Pulse<span style={{ color:"#7c6dfa" }}>GTM</span>
+          </button>
+          <div style={{ display:"flex", gap:2 }}>
+            {links.map(([id, label]) => {
+              const active = page===id || (isToolPage && id==="dashboard");
+              return (
+                <button key={id} onClick={()=>go(id)} style={{ background:active?"var(--s2)":"transparent", border:"none", fontFamily:"var(--mono)", fontSize:12, letterSpacing:".06em", textTransform:"uppercase", color:active?"var(--text)":"var(--muted)", cursor:"pointer", padding:"5px 10px", borderRadius:6 }}>{label}</button>
+              );
+            })}
+          </div>
+        </div>
+        <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+          <Mono style={{ fontSize:11, color:"var(--muted)" }}>{credits>=999?"∞":credits} credits</Mono>
+          <span style={{ fontFamily:"var(--mono)", fontSize:10, textTransform:"uppercase", letterSpacing:".08em", color:pi.color, background:pi.color+"18", border:"1px solid "+pi.color+"35", padding:"3px 9px", borderRadius:10 }}>{pi.label}</span>
+          <button onClick={toggle} style={{ width:34, height:34, borderRadius:8, background:"var(--s2)", border:"1px solid var(--border)", cursor:"pointer", fontSize:14, display:"flex", alignItems:"center", justifyContent:"center", color:"var(--text)" }}>
+            {dark ? "☀" : "☾"}
+          </button>
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+/* ─── App Root ───────────────────────────────────────────── */
+export default function App() {
+  const [dark, setDark]       = useState(true);
+  const [page, setPage]       = useState("landing");
+  const [plan, setPlanKey]    = useState("free");
+  const [credits, setCredits] = useState(5);
+
+  const setPlan   = p => { setPlanKey(p); setCredits(PLANS[p].credits); };
+  const useCredit = () => setCredits(c => Math.max(0, c-1));
+
+  return (
+    <ThemeCtx.Provider value={{ dark, toggle: () => setDark(d => !d) }}>
+      <AuthCtx.Provider value={{ plan, setPlan, credits, useCredit }}>
+        <style>{makeCss(dark)}</style>
+        <Nav page={page} go={setPage} />
+        <main style={{ paddingTop:40, paddingBottom:80 }}>
+          {page==="landing"          && <Landing go={setPage} />}
+          {page==="dashboard"        && <Dashboard go={setPage} />}
+          {page==="pricing"          && <PricingPage go={setPage} />}
+          {page.startsWith("tool_") && <ToolPage toolId={page.replace("tool_","")} go={setPage} />}
+        </main>
+      </AuthCtx.Provider>
+    </ThemeCtx.Provider>
+  );
+}
